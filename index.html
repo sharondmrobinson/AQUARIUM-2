@@ -1,0 +1,424 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Boids Aquarium - סימולציה אינטראקטיבית</title>
+    <style>
+        :root {
+            --bg-top: #001b2e;
+            --bg-bottom: #003d5b;
+            --accent: #00d2ff;
+            --panel-bg: rgba(255, 255, 255, 0.1);
+            --glass-border: rgba(255, 255, 255, 0.2);
+        }
+
+        body, html {
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background: linear-gradient(to bottom, var(--bg-top), var(--bg-bottom));
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            color: white;
+        }
+
+        canvas {
+            display: block;
+        }
+
+        #ui-layer {
+            position: absolute;
+            top: 20px;
+            right: 20px;
+            width: 280px;
+            padding: 20px;
+            background: var(--panel-bg);
+            backdrop-filter: blur(10px);
+            border-radius: 15px;
+            border: 1px solid var(--glass-border);
+            box-shadow: 0 8px 32px rgba(0, 0, 0, 0.3);
+            pointer-events: auto;
+            z-index: 100;
+        }
+
+        h1 {
+            font-size: 1.2rem;
+            margin: 0 0 15px 0;
+            text-align: center;
+            letter-spacing: 1px;
+            color: var(--accent);
+        }
+
+        .control-group {
+            margin-bottom: 15px;
+        }
+
+        label {
+            display: block;
+            font-size: 0.8rem;
+            margin-bottom: 5px;
+            opacity: 0.8;
+        }
+
+        input[type="range"] {
+            width: 100%;
+            background: rgba(255, 255, 255, 0.1);
+            border-radius: 5px;
+            height: 4px;
+            appearance: none;
+            outline: none;
+        }
+
+        input[type="range"]::-webkit-slider-thumb {
+            appearance: none;
+            width: 15px;
+            height: 15px;
+            background: var(--accent);
+            border-radius: 50%;
+            cursor: pointer;
+            box-shadow: 0 0 10px var(--accent);
+        }
+
+        .stats {
+            font-size: 0.7rem;
+            display: flex;
+            justify-content: space-between;
+            margin-top: 10px;
+            opacity: 0.6;
+        }
+
+        .instructions {
+            position: absolute;
+            bottom: 20px;
+            left: 50%;
+            transform: translateX(-50%);
+            font-size: 0.9rem;
+            opacity: 0.5;
+            pointer-events: none;
+            text-align: center;
+        }
+
+        /* Caustics light rays */
+        .caustics {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background: repeating-linear-gradient(
+                45deg,
+                transparent,
+                transparent 100px,
+                rgba(255, 255, 255, 0.03) 110px,
+                transparent 120px
+            );
+            pointer-events: none;
+            animation: moveCaustics 20s linear infinite;
+        }
+
+        @keyframes moveCaustics {
+            from { background-position: 0 0; }
+            to { background-position: 1000px 1000px; }
+        }
+    </style>
+</head>
+<body>
+
+    <div class="caustics"></div>
+    
+    <div id="ui-layer">
+        <h1>Boids Aquarium</h1>
+        
+        <div class="control-group">
+            <label>הפרדה (Separation)</label>
+            <input type="range" id="separation" min="0" max="3" step="0.1" value="1.5">
+        </div>
+        
+        <div class="control-group">
+            <label>התלכדות (Cohesion)</label>
+            <input type="range" id="cohesion" min="0" max="3" step="0.1" value="1.0">
+        </div>
+        
+        <div class="control-group">
+            <label>התקבצות (Alignment)</label>
+            <input type="range" id="alignment" min="0" max="3" step="0.1" value="1.0">
+        </div>
+
+        <div class="control-group">
+            <label>מהירות מקסימלית</label>
+            <input type="range" id="maxSpeed" min="1" max="10" step="0.5" value="3">
+        </div>
+
+        <div class="stats">
+            <span id="fishCount">דגים: 0</span>
+            <span>FPS: 60</span>
+        </div>
+    </div>
+
+    <div class="instructions">
+        קליק שמאלי: פזר אוכל (משיכה) | הזזת עכבר: הפחד דגים (דחייה)
+    </div>
+
+    <canvas id="aquariumCanvas"></canvas>
+
+    <script>
+        /**
+         * Vector2D Utility Class
+         */
+        class Vector {
+            constructor(x, y) {
+                this.x = x || 0;
+                this.y = y || 0;
+            }
+
+            add(v) { this.x += v.x; this.y += v.y; return this; }
+            sub(v) { this.x -= v.x; this.y -= v.y; return this; }
+            mult(n) { this.x *= n; this.y *= n; return this; }
+            div(n) { this.x /= n; this.y /= n; return this; }
+            mag() { return Math.sqrt(this.x * this.x + this.y * this.y); }
+            setMag(n) { return this.normalize().mult(n); }
+            normalize() {
+                const m = this.mag();
+                if (m !== 0) this.div(m);
+                return this;
+            }
+            limit(max) {
+                if (this.mag() > max) this.setMag(max);
+                return this;
+            }
+            static sub(v1, v2) { return new Vector(v1.x - v2.x, v1.y - v2.y); }
+            static dist(v1, v2) { return Math.sqrt((v1.x - v2.x)**2 + (v1.y - v2.y)**2); }
+        }
+
+        /**
+         * Boid Class (The Fish)
+         */
+        class Boid {
+            constructor(canvas) {
+                this.canvas = canvas;
+                this.position = new Vector(Math.random() * canvas.width, Math.random() * canvas.height);
+                this.velocity = new Vector((Math.random() - 0.5) * 10, (Math.random() - 0.5) * 10);
+                this.acceleration = new Vector(0, 0);
+                this.maxForce = 0.2;
+                this.maxSpeed = 3;
+                this.color = this.getRandomFishColor();
+                this.size = 6 + Math.random() * 4;
+            }
+
+            getRandomFishColor() {
+                const colors = ['#00d2ff', '#3a7bd5', '#00f2fe', '#4facfe', '#00c6ff'];
+                return colors[Math.floor(Math.random() * colors.length)];
+            }
+
+            edges() {
+                const margin = 50;
+                const turnForce = 0.5;
+                if (this.position.x < margin) this.acceleration.x += turnForce;
+                if (this.position.x > this.canvas.width - margin) this.acceleration.x -= turnForce;
+                if (this.position.y < margin) this.acceleration.y += turnForce;
+                if (this.position.y > this.canvas.height - margin) this.acceleration.y -= turnForce;
+            }
+
+            align(boids) {
+                let perceptionRadius = 50;
+                let steering = new Vector();
+                let total = 0;
+                for (let other of boids) {
+                    let d = Vector.dist(this.position, other.position);
+                    if (other !== this && d < perceptionRadius) {
+                        steering.add(other.velocity);
+                        total++;
+                    }
+                }
+                if (total > 0) {
+                    steering.div(total);
+                    steering.setMag(this.maxSpeed);
+                    steering.sub(this.velocity);
+                    steering.limit(this.maxForce);
+                }
+                return steering;
+            }
+
+            separation(boids) {
+                let perceptionRadius = 30;
+                let steering = new Vector();
+                let total = 0;
+                for (let other of boids) {
+                    let d = Vector.dist(this.position, other.position);
+                    if (other !== this && d < perceptionRadius) {
+                        let diff = Vector.sub(this.position, other.position);
+                        diff.div(d * d); // Weight by distance
+                        steering.add(diff);
+                        total++;
+                    }
+                }
+                if (total > 0) {
+                    steering.div(total);
+                    steering.setMag(this.maxSpeed);
+                    steering.sub(this.velocity);
+                    steering.limit(this.maxForce);
+                }
+                return steering;
+            }
+
+            cohesion(boids) {
+                let perceptionRadius = 50;
+                let steering = new Vector();
+                let total = 0;
+                for (let other of boids) {
+                    let d = Vector.dist(this.position, other.position);
+                    if (other !== this && d < perceptionRadius) {
+                        steering.add(other.position);
+                        total++;
+                    }
+                }
+                if (total > 0) {
+                    steering.div(total);
+                    steering.sub(this.position);
+                    steering.setMag(this.maxSpeed);
+                    steering.sub(this.velocity);
+                    steering.limit(this.maxForce);
+                }
+                return steering;
+            }
+
+            interact(mousePos, isClick) {
+                let d = Vector.dist(this.position, mousePos);
+                if (d < 150) {
+                    let force = Vector.sub(mousePos, this.position);
+                    if (!isClick) {
+                        // Repel from mouse (Predator)
+                        force.mult(-1);
+                        force.setMag(this.maxSpeed * 2);
+                    } else {
+                        // Attract to click (Food)
+                        force.setMag(this.maxSpeed * 3);
+                    }
+                    force.sub(this.velocity);
+                    force.limit(this.maxForce * 5);
+                    this.acceleration.add(force);
+                }
+            }
+
+            flock(boids, weights) {
+                let sep = this.separation(boids);
+                let ali = this.align(boids);
+                let coh = this.cohesion(boids);
+
+                sep.mult(weights.sep);
+                ali.mult(weights.ali);
+                coh.mult(weights.coh);
+
+                this.acceleration.add(sep);
+                this.acceleration.add(ali);
+                this.acceleration.add(coh);
+            }
+
+            update() {
+                this.position.add(this.velocity);
+                this.velocity.add(this.acceleration);
+                this.velocity.limit(this.maxSpeed);
+                this.acceleration.mult(0);
+            }
+
+            show(ctx) {
+                const angle = Math.atan2(this.velocity.y, this.velocity.x);
+                ctx.save();
+                ctx.translate(this.position.x, this.position.y);
+                ctx.rotate(angle);
+                
+                // Draw Fish Shape
+                ctx.beginPath();
+                ctx.moveTo(this.size, 0);
+                ctx.lineTo(-this.size, -this.size/2);
+                ctx.lineTo(-this.size, this.size/2);
+                ctx.closePath();
+                
+                ctx.fillStyle = this.color;
+                ctx.shadowBlur = 10;
+                ctx.shadowColor = this.color;
+                ctx.fill();
+                
+                // Tail
+                ctx.beginPath();
+                ctx.moveTo(-this.size, 0);
+                ctx.lineTo(-this.size - 4, -4);
+                ctx.lineTo(-this.size - 4, 4);
+                ctx.closePath();
+                ctx.fill();
+
+                ctx.restore();
+            }
+        }
+
+        /**
+         * Main Aquarium Logic
+         */
+        const canvas = document.getElementById('aquariumCanvas');
+        const ctx = canvas.getContext('2d');
+        const flock = [];
+        let mousePos = new Vector(-1000, -1000);
+        let isMouseDown = false;
+
+        function resize() {
+            canvas.width = window.innerWidth;
+            canvas.height = window.innerHeight;
+        }
+
+        window.addEventListener('resize', resize);
+        resize();
+
+        // UI Elements
+        const controls = {
+            sep: document.getElementById('separation'),
+            coh: document.getElementById('cohesion'),
+            ali: document.getElementById('alignment'),
+            speed: document.getElementById('maxSpeed'),
+            fishCount: document.getElementById('fishCount')
+        };
+
+        // Initialize Flock
+        for (let i = 0; i < 150; i++) {
+            flock.push(new Boid(canvas));
+        }
+        controls.fishCount.innerText = `דגים: ${flock.length}`;
+
+        // Interaction
+        window.addEventListener('mousemove', (e) => {
+            mousePos.x = e.clientX;
+            mousePos.y = e.clientY;
+        });
+
+        window.addEventListener('mousedown', () => isMouseDown = true);
+        window.addEventListener('mouseup', () => isMouseDown = false);
+
+        function animate() {
+            // Semi-transparent clear for motion trails
+            ctx.fillStyle = 'rgba(0, 27, 46, 0.2)';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+            const weights = {
+                sep: parseFloat(controls.sep.value),
+                coh: parseFloat(controls.coh.value),
+                ali: parseFloat(controls.ali.value)
+            };
+            const maxSpeed = parseFloat(controls.speed.value);
+
+            for (let boid of flock) {
+                boid.maxSpeed = maxSpeed;
+                boid.edges();
+                boid.flock(flock, weights);
+                boid.interact(mousePos, isMouseDown);
+                boid.update();
+                boid.show(ctx);
+            }
+
+            requestAnimationFrame(animate);
+        }
+
+        animate();
+    </script>
+</body>
+</html>
